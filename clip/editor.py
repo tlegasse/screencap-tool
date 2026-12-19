@@ -309,8 +309,9 @@ class ClipFigure(F.Figure):
 # ---- the editor -------------------------------------------------------------
 
 class ClipEditor(F.Editor):
-    def __init__(self, path, info, state=None):
+    def __init__(self, path, info, state=None, files=None):
         self.path, self.info = path, info
+        self.files = files or Files(path)
         self.fig_ = ClipFigure(info["w"], info["h"])
         super().__init__(self.fig_, None)
         self.set_title(f"Clip \u2014 {os.path.basename(path)}")
@@ -374,7 +375,7 @@ class ClipEditor(F.Editor):
 
         self.load_state(state)
         start = (state or {}).get("time", 0.0)
-        self.out = (state or {}).get("out")
+        self.out = self.files.out or (state or {}).get("out")
         self.welcome = (f"Picked up where you left off. Enter exports and closes, {desktop.MOD}+S exports "
                         "and keeps working, Esc closes; clip --fresh starts clean." if state else None)
 
@@ -943,7 +944,7 @@ class ClipEditor(F.Editor):
     # -- closing and exporting ------------------------------------------------
     def keep_session(self):
         try:
-            save_session(self.path, self.state() | {"out": self.out})
+            self.files.keep(self.state() | {"out": self.out})
         except OSError as e:
             print(f"clip: couldn't keep this session: {e}", file=sys.stderr)
 
@@ -976,10 +977,7 @@ class ClipEditor(F.Editor):
         if self.exporting:
             return
         fmt = self.fmt.get_active_text().lower()
-        if as_new or not self.out or not os.path.isdir(os.path.dirname(self.out)):
-            out = export_path(self.path, S.clips, fmt)
-        else:
-            out = os.path.splitext(self.out)[0] + "." + fmt
+        out = self.files.export_to(self.out, fmt, as_new)
         if close:
             self.frames.stop()
         if self.playing:
@@ -1011,10 +1009,11 @@ class ClipEditor(F.Editor):
             return False
         self.out = out
         self.keep_session()
+        self.files.exported(out)
         name = os.path.basename(out)
         copied = S.copy_to_clipboard and desktop.copy_file(out)
         if S.notify:
-            desktop.notify("Clip exported", f"{name} is in {S.clips}" + (", and on the clipboard" if copied else ""))
+            desktop.notify("Clip exported", f"{name} is in {os.path.dirname(out)}" + (", and on the clipboard" if copied else ""))
         if S.reveal:
             desktop.reveal(out)
         if close:
@@ -1045,6 +1044,46 @@ def export_path(video, folder, fmt):
     return out
 
 
+def next_path(path, fmt):
+    """The next free name after path: "Talk 3.png" gives "Talk 4.png",
+    "Talk.png" gives "Talk 2.png". A name counts as taken in any format."""
+    folder, name = os.path.split(os.path.splitext(path)[0])
+    numbered = re.fullmatch(r"(.* )(\d+)", name)
+    base, n = (numbered[1], int(numbered[2])) if numbered else (name + " ", 1)
+    taken = {os.path.splitext(f)[0] for f in os.listdir(folder)}
+    n += 1
+    while f"{base}{n}" in taken:
+        n += 1
+    return os.path.join(folder, f"{base}{n}.{fmt}")
+
+
+class Files:
+    """Where a recording's marks are kept and its exports go: the sessions
+    and clips folders, or the places given with --session-dir and --out."""
+
+    def __init__(self, path, out=None, session_dir=None):
+        self.path = path
+        self.out = os.path.abspath(out) if out else None
+        self.session = os.path.join(session_dir, "session.json") if session_dir else None
+
+    def load(self):
+        return read_session(self.session or session_path(self.path))
+
+    def keep(self, state):
+        write_session(self.session or session_path(self.path), self.path, state)
+
+    def exported(self, out):
+        if self.session:
+            shutil.copyfile(self.session, os.path.join(os.path.dirname(self.session), os.path.basename(out) + ".json"))
+
+    def export_to(self, last, fmt, as_new):
+        if self.out and as_new:
+            return next_path(last, fmt)
+        if not self.out and (as_new or not last or not os.path.isdir(os.path.dirname(last))):
+            return export_path(self.path, S.clips, fmt)
+        return os.path.splitext(last)[0] + "." + fmt
+
+
 # ---- sessions: each recording's marks, trim and chapters, kept between runs --
 
 def session_path(video):
@@ -1054,7 +1093,10 @@ def session_path(video):
 
 
 def save_session(video, state):
-    path = session_path(video)
+    write_session(session_path(video), video, state)
+
+
+def write_session(path, video, state):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     tmp = path + ".tmp"
     with open(tmp, "w") as f:
@@ -1063,8 +1105,12 @@ def save_session(video, state):
 
 
 def load_session(video):
+    return read_session(session_path(video))
+
+
+def read_session(path):
     try:
-        with open(session_path(video)) as f:
+        with open(path) as f:
             return json.load(f)
     except (OSError, ValueError):
         return None
@@ -1471,14 +1517,15 @@ def error_dialog(text):
     fail(text)
 
 
-def edit(path, fresh=False):
+def edit(path, fresh=False, files=None):
     """One editing session; the next video to open (Ctrl+O), or None."""
     try:
         info = probe(path)
     except (subprocess.CalledProcessError, StopIteration, KeyError, ValueError):
         error_dialog(f"{os.path.basename(path)} doesn't look like a video ffmpeg can read.")
         return None
-    ed = ClipEditor(path, info, None if fresh else load_session(path))
+    files = files or Files(path)
+    ed = ClipEditor(path, info, None if fresh else files.load(), files)
     ed.reopen = None
     ed.show_all()
     ed.area.grab_focus()
@@ -1493,12 +1540,13 @@ def edit(path, fresh=False):
     return ed.reopen
 
 
-def run(paths, fresh=False):
+def run(paths, fresh=False, out=None, session_dir=None):
     GLib.set_prgname("Clip")
     GLib.set_application_name("Clip")
     from . import shot
     path = paths[0] if paths else choose_video()
+    files = Files(path, out, session_dir) if path else None
     while path:
-        path = (shot.edit if shot.is_image(path) else edit)(path, fresh)
-        fresh = False
+        path = (shot.edit if shot.is_image(path) else edit)(path, fresh, files)
+        fresh, files = False, None
     return 0

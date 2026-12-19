@@ -23,6 +23,7 @@ bin/clip                 pick a recording or screenshot
 bin/clip FILE            open that one
 bin/clip --latest        the newest recording or screenshot in the recordings folder
 bin/clip --fresh VIDEO   ignore the session kept from last time
+bin/clip --out FILE --session-dir DIR VIDEO   for other programs, below
 bin/clip --keys          every key
 bin/clip --check         what's installed, which fonts and folders are used
 bin/clip --edit-config   create the settings file if needed and open it
@@ -30,6 +31,20 @@ bin/clip --edit-config   create the settings file if needed and open it
 
 Settings are read from `config.toml` in the Clip folder (git-ignored; setup
 writes it). `CLIP_CONFIG=/path/to/file.toml` uses a different file.
+
+### From another program
+
+Both flags are optional and work on their own:
+
+- `--out FILE` exports there instead of the clips folder. Ctrl+Shift+S takes
+  the next free number beside it (`Talk 3.png`, then `Talk 4.png`). The
+  ending follows the format picked, so `.mp4` can become `.gif`.
+- `--session-dir DIR` reads and keeps the marks in `DIR/session.json`, not in
+  the usual sessions folder. Each export also leaves the marks that made it
+  in `DIR/<export name>.json`.
+
+They apply to the file Clip was started with, not one opened later with
+Ctrl+O.
 
 ## Keys beyond the README
 

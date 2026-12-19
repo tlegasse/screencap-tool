@@ -201,6 +201,41 @@ class Clip(unittest.TestCase):
                      " os.path.basename(b)]))", env={"XDG_STATE_HOME": self.tmp})
         self.assertEqual(out, [1.5, "in (annotated).mp4", "in (annotated) 2.mp4"])
 
+    def test_out_and_session_dir_keep_everything_in_the_folders_given(self):
+        work = os.path.join(self.tmp, "given")
+        marks, state = os.path.join(work, "marks"), os.path.join(work, "state")
+        os.makedirs(marks)
+        cfg = os.path.join(work, "quiet.toml")
+        with open(cfg, "w") as f:
+            f.write("[export]\ncopy_to_clipboard = false\nnotify = false\n")
+        png = os.path.join(work, "screen.png")
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=size=320x200",
+                        "-frames:v", "1", png], check=True)
+        arrow = {"kind": "arrow", "color": 1, "x0": 10, "y0": 10, "x1": 200, "y1": 150}
+        with open(os.path.join(marks, "session.json"), "w") as f:
+            json.dump({"items": [arrow], "out": "/elsewhere/old.png"}, f)
+        first, second = (os.path.join(work, f"screen - edit {n}.png") for n in (1, 2))
+        out = run_py("import os; from clip import shot; from gi.repository import Gtk; Gtk.main_quit = lambda: None;"
+                     f"files = C.Files({png!r}, {first!r}, {marks!r});"
+                     f"ed = shot.ShotEditor({png!r}, files.load(), files); ed.save(close=False); a = ed.out;"
+                     "ed.fig.items = ed.fig.items * 2; ed.save(close=False, as_new=True);"
+                     "print(json.dumps([a, ed.out]))", env={"CLIP_CONFIG": cfg, "CLIP_STATE_DIR": state})
+        self.assertEqual(out, [first, second])
+        kept = {}
+        for name in ("screen - edit 1.png", "screen - edit 2.png", "session"):
+            with open(os.path.join(marks, name + ".json")) as f:
+                kept[name] = len(json.load(f)["items"])
+        self.assertEqual(kept, {"screen - edit 1.png": 1, "screen - edit 2.png": 2, "session": 2})
+        self.assertFalse(os.path.exists(state))
+
+    def test_a_given_recording_name_follows_the_format(self):
+        names = run_py("import os; import tempfile; d = tempfile.mkdtemp(dir=%r);" % self.tmp +
+                       "open(d + '/Talk 3.gif', 'w').close(); f = C.Files('v.mp4', d + '/Talk 2.mp4');"
+                       "a = f.export_to(f.out, 'gif', False); b = f.export_to(f.out, 'webm', True);"
+                       "c = f.export_to(d + '/Final.mp4', 'mp4', True);"
+                       "print(json.dumps([os.path.basename(x) for x in (a, b, c)]))")
+        self.assertEqual(names, ["Talk 2.gif", "Talk 4.webm", "Final 2.mp4"])
+
 
 if __name__ == "__main__":
     unittest.main()

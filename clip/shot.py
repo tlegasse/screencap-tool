@@ -32,19 +32,20 @@ def load_image(path):
 
 
 class ShotEditor(F.Editor):
-    def __init__(self, path, state=None):
+    def __init__(self, path, state=None, files=None):
         self.path = path
+        self.files = files or E.Files(path)
         super().__init__(F.Figure(surface=load_image(path)), None)
         self.set_title(f"Clip — {os.path.basename(path)}")
         self.reopen = None
         self.load_state(state)
-        self.out = (state or {}).get("out")
+        self.out = self.files.out or (state or {}).get("out")
         self.welcome = (f"Picked up where you left off. Enter exports and closes, {desktop.MOD}+S exports "
                         "and keeps working, Esc closes; clip --fresh starts clean." if state else None)
 
     def keep_session(self):
         try:
-            E.save_session(self.path, self.state() | {"out": self.out})
+            self.files.keep(self.state() | {"out": self.out})
         except OSError as e:
             print(f"clip: couldn't keep this session: {e}", file=sys.stderr)
 
@@ -58,10 +59,7 @@ class ShotEditor(F.Editor):
 
     def save(self, close=True, as_new=False):
         self.stop_editing()
-        if as_new or not self.out or not os.path.isdir(os.path.dirname(self.out)):
-            out = E.export_path(self.path, S.clips, "png")
-        else:
-            out = self.out
+        out = self.files.export_to(self.out, "png", as_new)
         try:
             os.makedirs(os.path.dirname(out), exist_ok=True)
             self.fig.export(out)
@@ -70,11 +68,12 @@ class ShotEditor(F.Editor):
             return
         self.out = out
         self.keep_session()
+        self.files.exported(out)
         name = os.path.basename(out)
         copied = S.copy_to_clipboard and desktop.copy_file(out)
         if S.notify:
             desktop.notify("Screenshot exported",
-                           f"{name} is in {S.clips}" + (", and on the clipboard" if copied else ""))
+                           f"{name} is in {os.path.dirname(out)}" + (", and on the clipboard" if copied else ""))
         if S.reveal:
             desktop.reveal(out)
         if close:
@@ -96,10 +95,11 @@ class ShotEditor(F.Editor):
         return super().on_key(w, ev)
 
 
-def edit(path, fresh=False):
+def edit(path, fresh=False, files=None):
     """One screenshot; the next file to open (Ctrl+O), or None."""
+    files = files or E.Files(path)
     try:
-        ed = ShotEditor(path, None if fresh else E.load_session(path))
+        ed = ShotEditor(path, None if fresh else files.load(), files)
     except GLib.Error:
         E.error_dialog(f"{os.path.basename(path)} doesn't look like a picture Clip can open.")
         return None

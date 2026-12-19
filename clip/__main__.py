@@ -67,11 +67,16 @@ def main(argv=None):
     p.add_argument("--latest", action="store_true",
                    help="open the newest recording or screenshot in the recordings folder")
     p.add_argument("--fresh", action="store_true", help="start clean, ignoring the marks kept from last time")
+    p.add_argument("--out", metavar="FILE", help="export to this file instead of the clips folder")
+    p.add_argument("--session-dir", metavar="DIR",
+                   help="keep the marks in DIR/session.json, and a copy per export in DIR/NAME.json")
     p.add_argument("--keys", action="store_true", help="list the keys and what export does")
     p.add_argument("--check", action="store_true", help="check that everything clip needs is installed")
     p.add_argument("--edit-config", action="store_true", help="create the config file if needed and open it")
     p.add_argument("--version", action="version", version=f"clip {__version__}")
     a = p.parse_args(argv)
+    if (a.out or a.session_dir) and not (a.video or a.latest):
+        p.error("--out and --session-dir need a file to open")
 
     if a.check:
         return check()
@@ -92,7 +97,7 @@ def main(argv=None):
             return fail(f"No recordings or screenshots in {style.current().recordings}.")
     if path and not os.path.isfile(path):
         return fail(f"{path}: no such file.")
-    return editor.run([path] if path else [], fresh=a.fresh)
+    return editor.run([path] if path else [], fresh=a.fresh, out=a.out, session_dir=a.session_dir)
 
 
 def fail(text):
